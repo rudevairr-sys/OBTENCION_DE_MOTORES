@@ -28,10 +28,8 @@ jobs:
         run: |
           set -Eeuo pipefail
           mkdir -p out/qemu-packages
-          docker run --rm --pull always \
-            -v "$PWD/out:/out" \
-            debian:trixie-slim \
-            bash -s <<'DOCKER_EOF'
+          cat > out/build-guest.sh <<'BUILD_EOF'
+          #!/usr/bin/env bash
           set -Eeuo pipefail
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
@@ -75,7 +73,6 @@ jobs:
 
           echo "[CHECK] kernel identity"
           uname -a
-          echo "[CHECK] kernel build configuration"
           grep -E '^(CONFIG_(BPF_JIT|DEBUG_INFO_BTF|DEBUG_INFO_BTF_MODULES|FTRACE|FUNCTION_TRACER|TRACEPOINTS|KPROBE_EVENTS|UPROBE_EVENTS|BPF_EVENTS))=' "/boot/config-$(uname -r)" 2>/dev/null || true
 
           if test -s /sys/kernel/btf/vmlinux; then
@@ -180,7 +177,18 @@ jobs:
               echo "Kernel config: BPF_JIT, DEBUG_INFO_BTF, FTRACE, FUNCTION_TRACER, TRACEPOINTS enabled"
             } > BUNDLE-INFO.txt
           )
-          DOCKER_EOF
+          ls -lah /out
+          BUILD_EOF
+          chmod 0755 out/build-guest.sh
+
+          docker run --rm --pull always \
+            -v "$PWD/out:/out" \
+            debian:trixie-slim \
+            sh -c 'apt-get update && apt-get install -y bash && exec bash /out/build-guest.sh'
+
+          test -s out/vmlinuz
+          test -s out/initramfs.cpio.gz
+          ls -lah out
 
           cat > out/install-qemu-offline.sh <<'INSTALL_EOF'
           #!/usr/bin/env bash
