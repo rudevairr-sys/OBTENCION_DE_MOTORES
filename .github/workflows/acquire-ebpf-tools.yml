@@ -175,7 +175,7 @@ jobs:
 
           echo
           echo "Installed package versions:"
-          dpkg-query -W -f="${binary:Package}\t${Version}\t${db:Status-Status}\n" \
+          dpkg-query -W -f='${binary:Package}\t${Version}\t${db:Status-Status}\n' \
             bpftool bpftrace bpfcc-tools trace-cmd linux-perf pahole
 
           echo
