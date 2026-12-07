@@ -163,12 +163,7 @@ jobs:
           rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /tmp/* /var/tmp/*
           rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/*
           cd /
-          find . -xdev \\
-            \\( -path ./proc -o -path ./sys -o -path ./dev -o -path ./run -o -path ./tmp \\
-               -o -path ./boot -o -path ./var/cache/apt -o -path ./var/lib/apt/lists \\
-               -o -path ./usr/share/doc -o -path ./usr/share/man -o -path ./usr/share/info \\
-               -o -path "./lib/modules/$KVER/kernel" \\) -prune -o -print0 \\
-            | cpio --null -o -H newc 2>/dev/null | gzip -1 > /out/initramfs.cpio.gz
+          find . -xdev \( -path ./proc -o -path ./sys -o -path ./dev -o -path ./run -o -path ./tmp -o -path ./boot -o -path ./var/cache/apt -o -path ./var/lib/apt/lists -o -path ./usr/share/doc -o -path ./usr/share/man -o -path ./usr/share/info -o -path "./lib/modules/$KVER/kernel" \) -prune -o -print0 | cpio --null -o -H newc 2>/dev/null | gzip -1 > /out/initramfs.cpio.gz
           test -s /out/initramfs.cpio.gz
 
           rm -f /var/cache/apt/archives/*.deb
