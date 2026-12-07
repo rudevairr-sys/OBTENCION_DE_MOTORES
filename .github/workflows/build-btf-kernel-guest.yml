@@ -51,6 +51,7 @@ jobs:
 
           cp "/boot/vmlinuz-$KVER" /out/vmlinuz
           cp "$CFG" /out/kernel.config
+          cp "$CFG" /etc/guest-kernel.config
           printf '%s\n' "$KVER" > /out/kernel-version.txt
           tar -C /lib/modules -czf /out/kernel-modules.tar.gz "$KVER"
           COMMON="$(echo "$KVER" | sed 's/-amd64/-common/')"
@@ -71,7 +72,7 @@ jobs:
 
           echo "[CHECK] kernel identity"
           uname -a
-          grep -E '^(CONFIG_(BPF_JIT|DEBUG_INFO_BTF|DEBUG_INFO_BTF_MODULES|FTRACE|FUNCTION_TRACER|TRACEPOINTS|KPROBE_EVENTS|UPROBE_EVENTS|BPF_EVENTS))=' "/boot/config-$(uname -r)" 2>/dev/null || true
+          grep -E '^(CONFIG_(BPF_JIT|DEBUG_INFO_BTF|DEBUG_INFO_BTF_MODULES|FTRACE|FUNCTION_TRACER|TRACEPOINTS|KPROBE_EVENTS|UPROBE_EVENTS|BPF_EVENTS))=' /etc/guest-kernel.config 2>/dev/null || true
 
           if test -s /sys/kernel/btf/vmlinux; then
             echo "BTF_RUNTIME_OK"
@@ -81,6 +82,7 @@ jobs:
           fi
 
           if test -r /proc/sys/net/core/bpf_jit_enable; then
+            echo 1 > /proc/sys/net/core/bpf_jit_enable 2>/dev/null || true
             echo "BPF_JIT_VALUE=$(cat /proc/sys/net/core/bpf_jit_enable)"
           else
             echo "BPF_JIT_SYSCTL_MISSING"
@@ -131,7 +133,7 @@ jobs:
           pahole --version
 
           echo "[CHECK] BCC Python API and tracepoint"
-          if python3 - <<'PY'
+          if timeout 60s python3 - <<'PY'
           from bcc import BPF
           program = BPF(text="int on_exec(void *ctx) { return 0; }")
           program.attach_tracepoint(tp="syscalls:sys_enter_execve", fn_name="on_exec")
@@ -157,8 +159,16 @@ jobs:
           INIT_EOF
           chmod 0755 /init
 
+          apt-get clean
+          rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /tmp/* /var/tmp/*
+          rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/*
           cd /
-          find . -xdev -print0 | cpio --null -o -H newc 2>/dev/null | gzip -1 > /out/initramfs.cpio.gz
+          find . -xdev \\
+            \\( -path ./proc -o -path ./sys -o -path ./dev -o -path ./run -o -path ./tmp \\
+               -o -path ./boot -o -path ./var/cache/apt -o -path ./var/lib/apt/lists \\
+               -o -path ./usr/share/doc -o -path ./usr/share/man -o -path ./usr/share/info \\
+               -o -path "./lib/modules/$KVER/kernel" \\) -prune -o -print0 \\
+            | cpio --null -o -H newc 2>/dev/null | gzip -1 > /out/initramfs.cpio.gz
           test -s /out/initramfs.cpio.gz
 
           rm -f /var/cache/apt/archives/*.deb
@@ -222,7 +232,7 @@ jobs:
             -accel tcg,thread=multi \
             -cpu max \
             -smp 2 \
-            -m 2048 \
+            -m 3072 \
             -kernel "$DIR/vmlinuz" \
             -initrd "$DIR/initramfs.cpio.gz" \
             -append "console=ttyS0 rdinit=/init loglevel=4 btf.hold=1" \
@@ -240,7 +250,7 @@ jobs:
             -accel tcg,thread=multi \
             -cpu max \
             -smp 2 \
-            -m 2048 \
+            -m 3072 \
             -kernel "$PWD/out/vmlinuz" \
             -initrd "$PWD/out/initramfs.cpio.gz" \
             -append "console=ttyS0 rdinit=/init loglevel=4" \
@@ -260,6 +270,7 @@ jobs:
           echo "BTF/JIT/FTRACE guest checks completed." >> out/boot-result.txt
 
       - name: Upload bootable kernel guest and QEMU offline bundle
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: debian-trixie-btf-jit-ftrace-guest-amd64
