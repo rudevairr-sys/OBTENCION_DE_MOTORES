@@ -117,22 +117,16 @@ jobs:
           cd "$(dirname "$0")"
           sha256sum -c SHA256SUMS
           shopt -s nullglob
-          debs=(./packages/*.deb)
+          debs=("$PWD"/packages/*.deb)
           if [[ "${#debs[@]}" -eq 0 ]]; then
             echo "ERROR: no Debian packages found." >&2
             exit 1
           fi
 
-          # Install only the verified local archives; no network or APT resolver is used.
-          if ! dpkg -i "${debs[@]}"; then
-            echo "dpkg reported dependency ordering; configuring after all archives are unpacked."
-          fi
-          dpkg --configure -a
-          audit="$(dpkg --audit)"
-          if [[ -n "$audit" ]]; then
-            printf '%s\\n' "$audit" >&2
-            exit 1
-          fi
+          # Install only the verified local archives; APT is forbidden to download.
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get --no-download install -y --no-install-recommends "${debs[@]}"
+          dpkg --audit
 
           echo
           echo "Installed package versions:"
