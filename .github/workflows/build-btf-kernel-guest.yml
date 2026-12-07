@@ -167,6 +167,7 @@ jobs:
           test -s /out/initramfs.cpio.gz
 
           rm -f /var/cache/apt/archives/*.deb
+          apt-get update
           apt-get install -y --no-install-recommends --download-only qemu-system-x86
           cp /var/cache/apt/archives/*.deb /out/qemu-packages/
           (
