@@ -143,13 +143,21 @@ jobs:
           fi
           dpkg --configure -a
 
-          # Respect Debian Python Pre-Depends ordering.
+          # Respect Debian Python Pre-Depends ordering, skipping packages already configured.
+          ensure_configured() {
+            local package="$1"
+            local status
+            status="$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true)"
+            if [[ "$status" != "installed" ]]; then
+              dpkg --configure "$package"
+            fi
+          }
           dpkg -i ./packages/libpython3.13-minimal_*.deb
-          dpkg --configure libpython3.13-minimal
+          ensure_configured libpython3.13-minimal
           dpkg -i ./packages/python3.13-minimal_*.deb
-          dpkg --configure python3.13-minimal
+          ensure_configured python3.13-minimal
           dpkg -i ./packages/python3-minimal_*.deb
-          dpkg --configure python3-minimal
+          ensure_configured python3-minimal
 
           # Install the Python standard libraries and interpreters.
           dpkg -i ./packages/libpython3.13_*.deb ./packages/libpython3.13-stdlib_*.deb ./packages/libpython3-stdlib_*.deb ./packages/python3.13_*.deb ./packages/python3_*.deb
