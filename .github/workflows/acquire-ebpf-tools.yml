@@ -123,10 +123,47 @@ jobs:
             exit 1
           fi
 
-          # Install only the verified local archives; APT is forbidden to download.
+          # Install only verified local archives; no network or APT resolver is used.
           export DEBIAN_FRONTEND=noninteractive
-          apt-get --no-download install -y --no-install-recommends "${debs[@]}"
-          dpkg --audit
+
+          # First install all non-Python packages and shared libraries.
+          base_debs=()
+          for deb in "${debs[@]}"; do
+            package="$(dpkg-deb -f "$deb" Package)"
+            case "$package" in
+              libpython3-stdlib|libpython3.13|libpython3.13-minimal|libpython3.13-stdlib|python3|python3-bpfcc|python3-minimal|python3-netaddr|python3.13|python3.13-minimal|bpfcc-tools|linux-perf)
+                ;;
+              *)
+                base_debs+=("$deb")
+                ;;
+            esac
+          done
+          if ! dpkg -i "${base_debs[@]}"; then
+            echo "Base batch has deferred dependencies; continuing with ordered Python installation."
+          fi
+          dpkg --configure -a
+
+          # Respect Debian Python Pre-Depends ordering.
+          dpkg -i ./packages/libpython3.13-minimal_*.deb
+          dpkg --configure libpython3.13-minimal
+          dpkg -i ./packages/python3.13-minimal_*.deb
+          dpkg --configure python3.13-minimal
+          dpkg -i ./packages/python3-minimal_*.deb
+          dpkg --configure python3-minimal
+
+          # Install the Python standard libraries and interpreters.
+          dpkg -i ./packages/libpython3.13_*.deb ./packages/libpython3.13-stdlib_*.deb ./packages/libpython3-stdlib_*.deb ./packages/python3.13_*.deb ./packages/python3_*.deb
+          dpkg --configure -a
+
+          # Install Python consumers after the interpreter is configured.
+          dpkg -i ./packages/python3-bpfcc_*.deb ./packages/python3-netaddr_*.deb ./packages/linux-perf_*.deb ./packages/bpfcc-tools_*.deb
+          dpkg --configure -a
+
+          audit="$(dpkg --audit)"
+          if [[ -n "$audit" ]]; then
+            printf '%s\\n' "$audit" >&2
+            exit 1
+          fi
 
           echo
           echo "Installed package versions:"
