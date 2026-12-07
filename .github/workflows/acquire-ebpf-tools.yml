@@ -66,7 +66,9 @@ jobs:
                 echo "Executable checks:"
                 bpftool version
                 bpftrace --version
-                trace-cmd --version
+                trace_cmd_version="$(trace-cmd --version 2>&1 || true)"
+                grep -q "^trace-cmd version " <<< "$trace_cmd_version"
+                printf "%s\\n" "$trace_cmd_version" | head -1
                 perf --version
                 pahole --version
                 python3 -c "from bcc import BPF; print(\"BCC Python API import: OK\")"
