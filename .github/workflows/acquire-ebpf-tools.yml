@@ -123,8 +123,16 @@ jobs:
             exit 1
           fi
 
-          # No network access is permitted during installation.
-          apt-get --no-download install -y --no-install-recommends "${debs[@]}"
+          # Install only the verified local archives; no network or APT resolver is used.
+          if ! dpkg -i "${debs[@]}"; then
+            echo "dpkg reported dependency ordering; configuring after all archives are unpacked."
+          fi
+          dpkg --configure -a
+          audit="$(dpkg --audit)"
+          if [[ -n "$audit" ]]; then
+            printf '%s\\n' "$audit" >&2
+            exit 1
+          fi
 
           echo
           echo "Installed package versions:"
