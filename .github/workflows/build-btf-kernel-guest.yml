@@ -1,0 +1,262 @@
+name: Build and verify Debian BTF/JIT/FTRACE guest
+
+on:
+  push:
+    branches:
+      - kernel/btf-guest-vm-20261207
+    paths:
+      - .github/workflows/build-btf-kernel-guest.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - name: Install host-side QEMU TCG
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 cpio gzip
+
+      - name: Build Debian Trixie guest root and acquire offline QEMU packages
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mkdir -p out/qemu-packages
+          docker run --rm --pull always \
+            -v "$PWD/out:/out" \
+            debian:trixie-slim \
+            bash -s <<'DOCKER_EOF'
+          set -Eeuo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            linux-image-amd64 linux-headers-amd64 \
+            bpftool bpftrace bpfcc-tools trace-cmd linux-perf pahole \
+            python3 python3-bpfcc busybox-static cpio kmod procps iproute2 \
+            ca-certificates file
+
+          KVER="$(basename "$(find /boot -maxdepth 1 -type f -name 'vmlinuz-*' | sort -V | tail -1)" | sed 's/^vmlinuz-//')"
+          test -n "$KVER"
+          CFG="/boot/config-$KVER"
+          test -s "$CFG"
+          grep -q '^CONFIG_BPF_JIT=y$' "$CFG"
+          grep -q '^CONFIG_DEBUG_INFO_BTF=y$' "$CFG"
+          grep -q '^CONFIG_FTRACE=y$' "$CFG"
+          grep -q '^CONFIG_FUNCTION_TRACER=y$' "$CFG"
+          grep -q '^CONFIG_TRACEPOINTS=y$' "$CFG"
+          test -d "/lib/modules/$KVER"
+          test -e "/lib/modules/$KVER/build"
+
+          cp "/boot/vmlinuz-$KVER" /out/vmlinuz
+          cp "$CFG" /out/kernel.config
+          printf '%s\n' "$KVER" > /out/kernel-version.txt
+          tar -C /lib/modules -czf /out/kernel-modules.tar.gz "$KVER"
+          COMMON="$(echo "$KVER" | sed 's/-amd64/-common/')"
+          tar -C /usr/src -czf /out/kernel-headers.tar.gz "linux-headers-$KVER" "linux-headers-$COMMON"
+
+          cat > /init <<'INIT_EOF'
+          #!/bin/sh
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+          exec </dev/ttyS0 >/dev/ttyS0 2>&1
+          echo "[BOOT] Debian BTF/JIT/FTRACE guest starting"
+          mount -t proc proc /proc
+          mount -t sysfs sysfs /sys
+          mkdir -p /sys/kernel/debug /sys/kernel/tracing /sys/fs/bpf
+          mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null || true
+          mount -t tracefs tracefs /sys/kernel/tracing 2>/dev/null || true
+          mount -t bpf bpf /sys/fs/bpf 2>/dev/null || true
+
+          echo "[CHECK] kernel identity"
+          uname -a
+          echo "[CHECK] kernel build configuration"
+          grep -E '^(CONFIG_(BPF_JIT|DEBUG_INFO_BTF|DEBUG_INFO_BTF_MODULES|FTRACE|FUNCTION_TRACER|TRACEPOINTS|KPROBE_EVENTS|UPROBE_EVENTS|BPF_EVENTS))=' "/boot/config-$(uname -r)" 2>/dev/null || true
+
+          if test -s /sys/kernel/btf/vmlinux; then
+            echo "BTF_RUNTIME_OK"
+            bpftool btf show file /sys/kernel/btf/vmlinux | head -8
+          else
+            echo "BTF_RUNTIME_FAIL"
+          fi
+
+          if test -r /proc/sys/net/core/bpf_jit_enable; then
+            echo "BPF_JIT_VALUE=$(cat /proc/sys/net/core/bpf_jit_enable)"
+          else
+            echo "BPF_JIT_SYSCTL_MISSING"
+          fi
+
+          if test -d /sys/kernel/tracing/events/syscalls; then
+            echo "FTRACE_TRACEPOINTS_OK"
+            find /sys/kernel/tracing/events/syscalls -maxdepth 2 -name format | head -5
+          else
+            echo "FTRACE_TRACEPOINTS_FAIL"
+          fi
+
+          echo "[CHECK] bpftool"
+          bpftool version
+          bpftool feature probe kernel 2>&1 | head -35
+
+          echo "[CHECK] bpftrace BPF program load"
+          if timeout 30s bpftrace -e 'BEGIN { printf("BPFTRACE_PROGRAM_LOAD_OK\n"); exit(); }'; then
+            echo "BPFTRACE_LOAD_PASS"
+          else
+            echo "BPFTRACE_LOAD_FAIL"
+          fi
+
+          echo "[CHECK] bpftrace tracepoint attach"
+          if timeout 30s bpftrace -e 'tracepoint:syscalls:sys_enter_execve { @execs = count(); } interval:s:1 { printf("BPFTRACE_TRACEPOINT_OK\n"); exit(); }' >/tmp/bpftrace-tracepoint.log 2>&1; then
+            cat /tmp/bpftrace-tracepoint.log
+            echo "BPFTRACE_TRACEPOINT_PASS"
+          else
+            cat /tmp/bpftrace-tracepoint.log
+            echo "BPFTRACE_TRACEPOINT_FAIL"
+          fi
+
+          echo "[CHECK] trace-cmd"
+          trace-cmd list -e | grep -m 3 'syscalls:' || true
+          trace-cmd --version 2>&1 | head -1
+
+          echo "[CHECK] perf"
+          perf --version
+          perf list software 2>&1 | head -12 || true
+          if perf stat -e task-clock -- /bin/true >/tmp/perf-stat.log 2>&1; then
+            echo "PERF_STAT_PASS"
+          else
+            cat /tmp/perf-stat.log
+            echo "PERF_STAT_WARNING"
+          fi
+
+          echo "[CHECK] pahole"
+          pahole --version
+
+          echo "[CHECK] BCC Python API and tracepoint"
+          if python3 - <<'PY'
+          from bcc import BPF
+          program = BPF(text="int on_exec(void *ctx) { return 0; }")
+          program.attach_tracepoint(tp="syscalls:sys_enter_execve", fn_name="on_exec")
+          print("BCC_TRACEPOINT_ATTACH_OK")
+          program.detach_tracepoint(tp="syscalls:sys_enter_execve")
+          PY
+          then
+            echo "BCC_TRACEPOINT_PASS"
+          else
+            echo "BCC_TRACEPOINT_FAIL"
+          fi
+
+          echo "[RESULT] BTF_GUEST_BOOT_AND_CHECKS_COMPLETE"
+          case " $(cat /proc/cmdline) " in
+            *" btf.hold=1 "*)
+              echo "INTERACTIVE_GUEST_READY"
+              exec /bin/sh -i
+              ;;
+          esac
+          /bin/busybox poweroff -f || echo o > /proc/sysrq-trigger
+          sleep 2
+          echo "GUEST_POWER_OFF_RETURNED"
+          INIT_EOF
+          chmod 0755 /init
+
+          cd /
+          find . -xdev -print0 | cpio --null -o -H newc 2>/dev/null | gzip -1 > /out/initramfs.cpio.gz
+          test -s /out/initramfs.cpio.gz
+
+          rm -f /var/cache/apt/archives/*.deb
+          apt-get install -y --no-install-recommends --download-only qemu-system-x86
+          cp /var/cache/apt/archives/*.deb /out/qemu-packages/
+          (
+            cd /out
+            sha256sum qemu-packages/*.deb > QEMU-SHA256SUMS
+            {
+              echo "Target: Debian GNU/Linux 13 Trixie amd64"
+              echo "Kernel: $KVER"
+              echo "Packages: qemu-system-x86 dependency closure"
+              echo "Debian package files: $(find qemu-packages -maxdepth 1 -name '*.deb' | wc -l)"
+              echo "Kernel config: BPF_JIT, DEBUG_INFO_BTF, FTRACE, FUNCTION_TRACER, TRACEPOINTS enabled"
+            } > BUNDLE-INFO.txt
+          )
+          DOCKER_EOF
+
+          cat > out/install-qemu-offline.sh <<'INSTALL_EOF'
+          #!/usr/bin/env bash
+          set -Eeuo pipefail
+          if [[ "$(id -u)" -ne 0 ]]; then
+            echo "Run as root." >&2
+            exit 1
+          fi
+          . /etc/os-release
+          if [[ "$ID" != "debian" || "$VERSION_CODENAME" != "trixie" ]]; then
+            echo "This QEMU package bundle targets Debian 13 Trixie." >&2
+            exit 1
+          fi
+          cd "$(dirname "$0")"
+          sha256sum -c QEMU-SHA256SUMS
+          shopt -s nullglob
+          deb_count="$(find qemu-packages -maxdepth 1 -name '*.deb' | wc -l)"
+          if [[ "$deb_count" -eq 0 ]]; then
+            echo "No QEMU packages found." >&2
+            exit 1
+          fi
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get --no-download install -y --no-install-recommends "$PWD"/qemu-packages/*.deb
+          qemu-system-x86_64 --version
+          INSTALL_EOF
+          chmod 0755 out/install-qemu-offline.sh
+
+          cat > out/run-btf-vm.sh <<'RUN_EOF'
+          #!/usr/bin/env bash
+          set -Eeuo pipefail
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          exec qemu-system-x86_64 \
+            -accel tcg,thread=multi \
+            -cpu max \
+            -smp 2 \
+            -m 2048 \
+            -kernel "$DIR/vmlinuz" \
+            -initrd "$DIR/initramfs.cpio.gz" \
+            -append "console=ttyS0 rdinit=/init loglevel=4 btf.hold=1" \
+            -nographic \
+            -no-reboot
+          RUN_EOF
+          chmod 0755 out/run-btf-vm.sh
+
+      - name: Boot the guest kernel with QEMU TCG and verify BTF/JIT/FTRACE/eBPF
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +e
+          timeout 240s qemu-system-x86_64 \
+            -accel tcg,thread=multi \
+            -cpu max \
+            -smp 2 \
+            -m 2048 \
+            -kernel "$PWD/out/vmlinuz" \
+            -initrd "$PWD/out/initramfs.cpio.gz" \
+            -append "console=ttyS0 rdinit=/init loglevel=4" \
+            -nographic \
+            -no-reboot > "$PWD/out/boot.log" 2>&1
+          qemu_rc=$?
+          set -e
+          cat out/boot.log
+          grep -q "BTF_RUNTIME_OK" out/boot.log
+          grep -q "BPF_JIT_VALUE=1" out/boot.log
+          grep -q "FTRACE_TRACEPOINTS_OK" out/boot.log
+          grep -q "BPFTRACE_LOAD_PASS" out/boot.log
+          grep -q "BPFTRACE_TRACEPOINT_PASS" out/boot.log
+          grep -q "BCC_TRACEPOINT_PASS" out/boot.log
+          grep -q "BTF_GUEST_BOOT_AND_CHECKS_COMPLETE" out/boot.log
+          echo "QEMU_EXIT_CODE=$qemu_rc" >> out/boot-result.txt
+          echo "BTF/JIT/FTRACE guest checks completed." >> out/boot-result.txt
+
+      - name: Upload bootable kernel guest and QEMU offline bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: debian-trixie-btf-jit-ftrace-guest-amd64
+          path: out/
+          if-no-files-found: error
+          retention-days: 7
