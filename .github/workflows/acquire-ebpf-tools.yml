@@ -159,9 +159,9 @@ jobs:
           )
 
           # Verify the generated bundle can install with networking disabled.
-          docker run --rm --pull always \\
-            -v "${bundle}:/bundle" \\
-            debian:trixie-slim \\
+          docker run --rm --pull always \
+            -v "${bundle}:/bundle" \
+            debian:trixie-slim \
             bash -euxo pipefail -c 'cd /bundle && ./install-offline.sh'
 
           echo "## Debian Trixie eBPF package bundle" >> "$GITHUB_STEP_SUMMARY"
