@@ -60,6 +60,7 @@ jobs:
           cat > /init <<'INIT_EOF'
           #!/bin/sh
           export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          mkdir -p /dev /proc /sys /run /tmp
           mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
           exec </dev/ttyS0 >/dev/ttyS0 2>&1
           echo "[BOOT] Debian BTF/JIT/FTRACE guest starting"
