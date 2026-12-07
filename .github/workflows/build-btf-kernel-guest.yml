@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - kernel/btf-guest-vm-20261207
-    paths:
-      - .github/workflows/build-btf-kernel-guest.yml
   workflow_dispatch:
 
 permissions:
