@@ -46,6 +46,12 @@ jobs:
               apt-get install -y --no-install-recommends --download-only \
                 bpftool bpftrace bpfcc-tools trace-cmd linux-perf pahole
 
+              # Include the current Essential perl-base package explicitly.
+              cd /tmp
+              apt-get download perl-base
+              mv perl-base_*.deb /bundle/packages/
+              cd /
+
               # Preserve every downloaded .deb, including dependencies.
               cp /var/cache/apt/archives/*.deb /bundle/packages/
 
@@ -68,7 +74,7 @@ jobs:
                 bpftrace --version
                 trace_cmd_version="$(trace-cmd --version 2>&1 || true)"
                 grep -q "^trace-cmd version " <<< "$trace_cmd_version"
-                printf "%s\\n" "$trace_cmd_version" | head -1
+                sed -n '1p' <<< "$trace_cmd_version"
                 perf --version
                 pahole --version
                 python3 -c "from bcc import BPF; print(\"BCC Python API import: OK\")"
@@ -111,7 +117,7 @@ jobs:
           cd "$(dirname "$0")"
           sha256sum -c SHA256SUMS
           shopt -s nullglob
-          debs=(packages/*.deb)
+          debs=(./packages/*.deb)
           if [[ "${#debs[@]}" -eq 0 ]]; then
             echo "ERROR: no Debian packages found." >&2
             exit 1
@@ -128,7 +134,9 @@ jobs:
           echo
           bpftool version
           bpftrace --version
-          trace-cmd --version
+          trace_cmd_version="$(trace-cmd --version 2>&1 || true)"
+          grep -q "^trace-cmd version " <<< "$trace_cmd_version"
+          sed -n '1p' <<< "$trace_cmd_version"
           perf --version
           pahole --version
           python3 -c 'from bcc import BPF; print("BCC Python API import: OK")'
@@ -149,6 +157,12 @@ jobs:
               echo "BTF/JIT/FTRACE availability remains determined by the running host kernel."
             } > BUNDLE-INFO.txt
           )
+
+          # Verify the generated bundle can install with networking disabled.
+          docker run --rm --pull always \\
+            -v "${bundle}:/bundle" \\
+            debian:trixie-slim \\
+            bash -euxo pipefail -c 'cd /bundle && ./install-offline.sh'
 
           echo "## Debian Trixie eBPF package bundle" >> "$GITHUB_STEP_SUMMARY"
           cat "${bundle}/BUNDLE-INFO.txt" >> "$GITHUB_STEP_SUMMARY"
