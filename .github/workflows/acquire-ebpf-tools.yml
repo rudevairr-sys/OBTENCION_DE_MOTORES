@@ -1,0 +1,163 @@
+name: Acquire Debian Trixie eBPF tools
+
+on:
+  push:
+    branches:
+      - acquire/ebpf-tools-20261207
+    paths:
+      - .github/workflows/acquire-ebpf-tools.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acquire-ebpf-tools-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  acquire:
+    name: Download and verify Debian packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check runner and prepare output
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          docker --version
+          mkdir -p "${RUNNER_TEMP}/ebpf-debian-trixie/packages"
+
+      - name: Resolve, download and install-test packages in Debian Trixie
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bundle="${RUNNER_TEMP}/ebpf-debian-trixie"
+
+          docker run --rm --pull always \
+            -v "${bundle}:/bundle" \
+            debian:trixie-slim \
+            bash -euxo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+
+              apt-get update
+
+              # Resolve the full dependency closure against Debian Trixie.
+              apt-get install -y --no-install-recommends --download-only \
+                bpftool bpftrace bpfcc-tools trace-cmd linux-perf pahole
+
+              # Preserve every downloaded .deb, including dependencies.
+              cp /var/cache/apt/archives/*.deb /bundle/packages/
+
+              # Prove the selected package set can be installed in clean Trixie.
+              apt-get install -y --no-install-recommends \
+                bpftool bpftrace bpfcc-tools trace-cmd linux-perf pahole
+
+              {
+                echo "Debian package environment"
+                cat /etc/os-release
+                echo "Architecture: $(dpkg --print-architecture)"
+                echo "Kernel supplied by GitHub runner: $(uname -r)"
+                echo
+                echo "Requested package versions:"
+                dpkg-query -W -f="${binary:Package}\t${Version}\t${db:Status-Status}\n" \
+                  bpftool bpftrace bpfcc-tools trace-cmd linux-perf pahole
+                echo
+                echo "Executable checks:"
+                bpftool version
+                bpftrace --version
+                trace-cmd --version
+                perf --version
+                pahole --version
+                python3 -c "from bcc import BPF; print(\"BCC Python API import: OK\")"
+                test -x /usr/sbin/biolatency-bpfcc
+                echo "BCC command: /usr/sbin/biolatency-bpfcc"
+              } | tee /bundle/tool-versions.txt
+
+              {
+                echo "APT candidate information:"
+                apt-cache policy bpftool bpftrace bpfcc-tools trace-cmd linux-perf pahole
+                echo
+                echo "Downloaded Debian package files:"
+                for f in /bundle/packages/*.deb; do
+                  dpkg-deb -f "$f" Package Version Architecture
+                  echo "File: $(basename "$f")"
+                  echo
+                done
+              } > /bundle/package-manifest.txt
+            '
+
+          cat > "${bundle}/install-offline.sh" <<'INSTALL_EOF'
+          #!/usr/bin/env bash
+          set -Eeuo pipefail
+
+          if [[ "$(id -u)" -ne 0 ]]; then
+            echo "ERROR: run this installer as root." >&2
+            exit 1
+          fi
+
+          . /etc/os-release
+          if [[ "${ID:-}" != "debian" || "${VERSION_CODENAME:-}" != "trixie" ]]; then
+            echo "ERROR: this bundle targets Debian 13 (Trixie)." >&2
+            exit 1
+          fi
+          if [[ "$(dpkg --print-architecture)" != "amd64" ]]; then
+            echo "ERROR: this bundle targets amd64." >&2
+            exit 1
+          fi
+
+          cd "$(dirname "$0")"
+          sha256sum -c SHA256SUMS
+          shopt -s nullglob
+          debs=(packages/*.deb)
+          if [[ "${#debs[@]}" -eq 0 ]]; then
+            echo "ERROR: no Debian packages found." >&2
+            exit 1
+          fi
+
+          # No network access is permitted during installation.
+          apt-get --no-download install -y --no-install-recommends "${debs[@]}"
+
+          echo
+          echo "Installed package versions:"
+          dpkg-query -W -f="${binary:Package}\t${Version}\t${db:Status-Status}\n" \
+            bpftool bpftrace bpfcc-tools trace-cmd linux-perf pahole
+
+          echo
+          bpftool version
+          bpftrace --version
+          trace-cmd --version
+          perf --version
+          pahole --version
+          python3 -c 'from bcc import BPF; print("BCC Python API import: OK")'
+          INSTALL_EOF
+
+          chmod 0755 "${bundle}/install-offline.sh"
+          (
+            cd "${bundle}"
+            sha256sum packages/*.deb > SHA256SUMS
+            {
+              echo "Bundle: Debian 13 Trixie / amd64"
+              echo "Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              echo "Source: official Debian Trixie repositories"
+              echo "Requested: bpftool bpftrace bpfcc-tools trace-cmd linux-perf pahole"
+              echo "Package files: $(find packages -maxdepth 1 -type f -name '*.deb' | wc -l)"
+              echo "Total bytes: $(du -sb packages | awk '{print $1}')"
+              echo "Kernel note: this bundle contains user-space tools, not a replacement kernel."
+              echo "BTF/JIT/FTRACE availability remains determined by the running host kernel."
+            } > BUNDLE-INFO.txt
+          )
+
+          echo "## Debian Trixie eBPF package bundle" >> "$GITHUB_STEP_SUMMARY"
+          cat "${bundle}/BUNDLE-INFO.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          echo "Tool checks:" >> "$GITHUB_STEP_SUMMARY"
+          cat "${bundle}/tool-versions.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload verified offline package bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: debian-trixie-ebpf-tools-amd64
+          path: ${{ runner.temp }}/ebpf-debian-trixie/
+          if-no-files-found: error
+          retention-days: 7
