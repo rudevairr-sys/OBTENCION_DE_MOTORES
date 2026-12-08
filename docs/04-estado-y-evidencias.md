@@ -21,6 +21,8 @@ Los hashes siguientes identifican los activos aprobados del catálogo del Workbe
 
 El runtime restaurado corresponde a Node `22.16.0` y npm `10.9.2`. El destino aprobado es Linux x86_64 con glibc compatible.
 
+**Recuperabilidad de los cuatro activos:** el catálogo `CATALOG.json` del Workbench fija sus rutas en la Biblioteca y `evidence/library-readback.json` registra una lectura histórica correcta de sus bytes y hashes. En esta revisión se han contrastado los cuatro registros con la tabla; no se ha podido enumerar la Biblioteca global ni revalidar sus bytes actuales. Estado: `APPROVED_REFERENCE`, disponibilidad actual pendiente. Buscar esas copias antes de cualquier nueva adquisición. El manifiesto de recuperación detallado se conserva en el expediente privado de la revisión.
+
 ## 3. Evidencia de GitHub Actions
 
 En la ejecución de adquisición de referencia, el log del job registró:
@@ -35,7 +37,13 @@ En la ejecución de adquisición de referencia, el log del job registró:
 
 El run de referencia fue `46800526132`, con intento exitoso 2. Los ZIP creados por Actions son artefactos de ejecución; sus tamaños no deben confundirse con los activos catalogados en la tabla anterior.
 
-**Disponibilidad actual:** la configuración del workflow fijó `retention-days: 1`. A 8 de diciembre de 2026, GitHub ya no devuelve artefactos para esa ejecución. La evidencia de subida permanece en el log, pero los ZIP de esa ejecución no están disponibles para descargar. Para obtenerlos de nuevo se debe repetir el workflow aprobado.
+**Disponibilidad histórica (intento 2):** `retention-days: 1`; sus dos ZIP no estaban disponibles en la fotografía documental inicial. No se ha recuperado una copia exacta de esos ZIP de Actions.
+
+**Nueva observación del 8 de diciembre de 2026:** el mismo run tiene un intento 3 exitoso que ya existía antes de esta revisión. Se recuperaron sus dos artefactos en una base temporal, sin iniciar workflows ni repetir adquisiciones. Ambos ZIP coincidieron con los SHA-256 del servicio; se verificaron 524 entradas npm, sus SRI y hashes, los cinco lockfiles y 294 archivos de Chromium. Son candidatos distintos de los activos aprobados anteriores. La evidencia detallada de la adquisición se conserva en el expediente de revisión; el índice público solo recogerá datos expresamente revisados y publicables.
+
+Estado de conservación de esos candidatos en esta revisión: `INTEGRITY_VERIFIED_LOCAL`; `ARCHIVE_PENDING` hasta superar la revisión de privacidad y redistribución, recibir autorización de publicación en el destino persistente y verificar una descarga de vuelta. No afirmar que los ZIP aprobados originales han sido recuperados ni que la nueva copia constituye aprobación funcional.
+
+La corrección es conservar los originales antes de que caduquen y recuperar copias ya existentes por hash. Solo proponer repetir una adquisición si se ha agotado la recuperación y existe autorización expresa. Ver [protocolo de conservación](07-conservacion-persistente.md).
 
 ## 4. Aceptación T0–T5
 

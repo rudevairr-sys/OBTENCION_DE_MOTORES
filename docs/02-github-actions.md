@@ -8,7 +8,7 @@ Actions **no** instala por sí mismo el motor en el Workbench, no demuestra que 
 
 Flujo:
 
-`workflow → runner aislado → adquisición → verificaciones → artefacto candidato → descarga → restauración local → pruebas → aprobación`
+`workflow → runner aislado → adquisición → verificaciones → artefacto temporal → descarga → copia persistente autorizada → lectura de vuelta por hash → restauración local → pruebas → aprobación`
 
 ## 2. Diseño recomendado
 
@@ -19,7 +19,7 @@ Flujo:
 5. No almacenar credenciales npm para paquetes públicos.
 6. Limitar tiempo, concurrencia, tamaño y workers.
 7. No ejecutar lifecycle scripts arbitrarios.
-8. Subir manifiesto, checksums, lockfiles y originales como artefacto separado.
+8. Subir manifiesto, checksums, lockfiles y originales como artefacto separado. Identificar run, intento, ID del artefacto y caducidad; conservar antes de esta fecha según el [protocolo persistente](07-conservacion-persistente.md).
 9. No crear releases, publicar paquetes, actualizar `main` ni aprobar el catálogo desde el job de adquisición.
 10. En workflows de producción, fijar las acciones de terceros a un SHA completo revisado; las etiquetas `@v4` de los ejemplos son más legibles, pero menos estrictas.
 
@@ -49,7 +49,7 @@ El Workbench tiene una adquisición real de referencia ejecutada en GitHub Actio
 
 El job resolvió cinco perfiles, descargó originales públicos, preparó el entorno de Playwright y subió dos artefactos. El log registró los SHA-256 de los ZIP generados por el servicio de artefactos.
 
-**Retención:** el workflow de referencia configuró `retention-days: 1`. A fecha de esta documentación, la lista de artefactos de esa ejecución ya devuelve cero elementos: los artefactos expiraron. El log histórico demuestra que se subieron; no significa que hoy sigan descargables.
+**Retención:** el intento 2 del run de referencia utilizó `retention-days: 1` y sus artefactos históricos ya no estaban disponibles en la fotografía inicial. El 8 de diciembre se observó un intento 3 exitoso del mismo run con dos artefactos nuevos, recuperados sin repetir la adquisición durante esta revisión. Su caducidad no cambia por descargarlos. Un intento posterior no recupera los bytes exactos de un intento anterior; mantener sus evidencias separadas. El log no sustituye al archivo. Ver [estado y evidencias](04-estado-y-evidencias.md).
 
 Los ZIP generados por Actions y los activos aprobados del catálogo pueden tener tamaños y hashes distintos porque son objetos empaquetados en momentos o etapas diferentes. No comparar sus hashes como si fueran el mismo archivo.
 
@@ -109,12 +109,13 @@ jobs:
         run: |
           set -euo pipefail
           test -s "$RUNNER_TEMP/phoenix-candidate.zip"
-          sha256sum "$RUNNER_TEMP/phoenix-candidate.zip" | tee "$RUNNER_TEMP/SHA256SUMS"
+          cd "$RUNNER_TEMP"
+          sha256sum phoenix-candidate.zip | tee SHA256SUMS
 
       - name: Publicar artefacto candidato
         uses: actions/upload-artifact@v4
         with:
-          name: phoenix-candidate-${{ github.run_id }}
+          name: phoenix-candidate-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/phoenix-candidate.zip
             ${{ runner.temp }}/SHA256SUMS
@@ -128,7 +129,7 @@ Antes de activar esta plantilla:
 - incorporar y revisar el script de adquisición; este repositorio todavía no lo contiene;
 - confirmar que el proyecto usa `package-lock.json` v2 o v3 y solo fuentes admitidas;
 - fijar las acciones a SHAs completos revisados;
-- comprobar los límites de retención configurados en GitHub;
+- comprobar los límites de retención configurados en GitHub; los siete días son una ventana de transferencia, no conservación persistente; acordar antes de adquirir el destino autorizado, su clasificación de privacidad y la lectura de vuelta;
 - revisar el manifiesto y el log antes de descargar el candidato;
 - mantener la aprobación y la promoción fuera del job automático.
 
@@ -146,14 +147,18 @@ gh run view RUN_ID --repo OWNER/REPO --log
 gh run download RUN_ID --repo OWNER/REPO --name ARTIFACT_NAME
 ```
 
-Los comandos necesitan GitHub CLI autenticado y permisos de lectura adecuados. Si el artefacto expiró, no se puede recuperar desde esa ejecución: hay que repetir la adquisición o utilizar una copia archivada cuyo hash pueda verificarse.
+Los comandos necesitan GitHub CLI autenticado y permisos de lectura adecuados. Si el artefacto expiró, no se puede recuperar ese ZIP desde Actions. Buscar primero en el catálogo y los archivos persistentes, después en otros intentos existentes (como candidatos distintos si no coincide el hash). Solo si no existe una copia utilizable se puede proponer una nueva adquisición, con autorización expresa; no repetir automáticamente.
 
 ## 6. Retención y almacenamiento
 
 - Los artefactos de Actions son temporales y caducan según `retention-days` y la política del repositorio.
 - Un log que registra una subida no garantiza que el artefacto siga existiendo.
-- Para conservar un activo durante más tiempo, utilizar un almacenamiento aprobado o una release con aprobación explícita, procedencia y checksums.
-- No introducir ZIP de cientos de megabytes en Git como sustituto de un repositorio de artefactos.
+- Conservar cada conjunto en el repositorio de adquisición autorizado (Releases preferentemente; fragmentos Git binarios solo si son necesarios). Si el repositorio es público, publicar exclusivamente originales redistribuibles y metadatos revisados, sin información privada. Si no supera esta revisión, no publicar el conjunto. No confundir una release de archivo con aprobación funcional.
+- Fijar el SHA-256 del manifiesto en un registro versionado separado de los binarios, descargar de vuelta todos los activos y verificar tamaño y hash. Solo entonces registrar `PERSISTED_VERIFIED`.
+- Si falta destino, permiso, lectura de vuelta o espacio, registrar `ARCHIVE_PENDING` o `ARCHIVE_BLOCKED`; no dar por cerrada la adquisición. Conservar la copia temporal mientras sea posible.
+- No sobrescribir ni borrar versiones para corregirlas; usar un identificador nuevo. La publicación de la release es una operación separada y requiere autorización y comprobación de que no dispara workflows.
+- Procedimiento, comandos y límites: [07-conservacion-persistente.md](07-conservacion-persistente.md).
+- Evitar almacenar ZIP grandes directamente en Git. Si se usa la alternativa de fragmentos binarios, limitar cada fragmento, deduplicar por SHA-256 y evaluar el crecimiento del historial. Base64 es solo codificación de transporte; no elimina límites ni protege secretos.
 - No guardar tokens, `.npmrc`, credenciales o datos privados dentro de los artefactos.
 
 ## 7. Seguridad del workflow
