@@ -35,6 +35,7 @@ Que una futura tarea pueda responder, sin improvisar, a estas preguntas:
 | [Estado y evidencias](docs/04-estado-y-evidencias.md) | Versiones, hashes, pruebas observadas y límites conocidos. |
 | [Plantilla de alta](docs/05-plantilla-alta-motor.md) | Ficha para proponer un motor nuevo sin perder trazabilidad. |
 | [Guía rápida](docs/06-guia-rapida.md) | Qué consultar según la necesidad y cómo actuar ante fallos. |
+| [Reserva binaria persistente y transporte](docs/07-reserva-binaria-persistente.md) | Custodia de originales en Release Assets, transporte temporal y recuperación verificada sin repetir adquisiciones. |
 
 ## Regla de aceptación
 
