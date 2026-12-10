@@ -1,0 +1,116 @@
+name: Acquire Codex CLI 0.175.0 Linux x86_64 original
+on:
+  push:
+    branches: ['acquire/codex-0.175.0-linux-20261210']
+    paths: ['.github/workflows/acquire-codex-0.175.0-linux.yml']
+permissions:
+  contents: read
+concurrency:
+  group: codex-0.175.0-linux-x86_64-reserve
+  cancel-in-progress: false
+env:
+  VERSION: '0.175.0'
+  UPSTREAM_TAG: rust-v0.175.0
+  ASSET: codex-package-x86_64-unknown-linux-musl.tar.gz
+  EXPECTED_SHA: b9ee41b79c26c8317001828fc6dd4ea30b38c8b191ec53ae8d56bf3148672281
+  EXPECTED_BYTES: '188718708'
+  RESERVE_TAG: codex-cli-0.175.0-linux-x86_64-musl-reserve-r1
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Acquire pinned originals without executing
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/codex-original"
+          cd "$RUNNER_TEMP/codex-original"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 240 --max-filesize 210000000 --output "$ASSET" "https://github.com/openai/codex/releases/download/$UPSTREAM_TAG/$ASSET"
+          printf '%s  %s\n' "$EXPECTED_SHA" "$ASSET" | sha256sum -c -
+          test "$(stat -c '%s' "$ASSET")" = "$EXPECTED_BYTES"
+          for name in LICENSE NOTICE; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 30 --max-filesize 200000 --output "$name" "https://raw.githubusercontent.com/openai/codex/$UPSTREAM_TAG/$name"
+          done
+          test "$(git hash-object LICENSE)" = 4606e72e042564097e8780d66c1d4dcb611869bd
+          test "$(git hash-object NOTICE)" = 2805899d56d0332d175cfc613c67d45d6f006db7
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, tarfile
+          p=pathlib.Path(os.environ['ASSET'])
+          members=[]
+          total=0
+          with tarfile.open(p,'r:gz') as t:
+              for m in t:
+                  q=pathlib.PurePosixPath(m.name)
+                  if q.is_absolute() or '..' in q.parts or '\\' in m.name or not (m.isfile() or m.isdir() or m.issym() or m.islnk()):
+                      raise ValueError('unexpected tar member')
+                  if m.issym() or m.islnk():
+                      q=pathlib.PurePosixPath(m.linkname)
+                      if q.is_absolute() or '..' in q.parts: raise ValueError('unsafe tar link')
+                  total+=m.size
+                  if total>2*1024**3 or len(members)>100000: raise ValueError('archive expansion limit')
+                  members.append({'name':m.name,'bytes':m.size,'type':m.type.decode('ascii')})
+          pathlib.Path('INVENTORY.json').write_text(json.dumps(members,indent=2)+'\n')
+          files=[]
+          for n in (p.name,'LICENSE','NOTICE','INVENTORY.json'):
+              f=pathlib.Path(n)
+              with f.open('rb') as s: digest=hashlib.file_digest(s,'sha256').hexdigest()
+              origin=('https://github.com/openai/codex/releases/download/'+os.environ['UPSTREAM_TAG']+'/'+n if n==p.name else 'https://raw.githubusercontent.com/openai/codex/'+os.environ['UPSTREAM_TAG']+'/'+n if n in ('LICENSE','NOTICE') else 'generated inventory from verified original')
+              files.append({'name':n,'bytes':f.stat().st_size,'sha256':digest,'origin':origin,'admission':'CANDIDATE'})
+          manifest={'schema':'phoenix.asset-bundle/1','bundle_id':os.environ['RESERVE_TAG'],'ecosystem':'rust','target':'x86_64-unknown-linux-musl','version':os.environ['VERSION'],'license':'Apache-2.0; preserve upstream notices and bundled third-party license material','upstream_release_tag':os.environ['UPSTREAM_TAG'],'upstream_asset_id':853223576,'run_id':os.environ['GITHUB_RUN_ID'],'commit':os.environ['GITHUB_SHA'],'assets':files}
+          pathlib.Path('MANIFEST.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
+          print('Original verified; archive members:',len(members),'expanded bytes:',total)
+          PY
+          sha256sum "$ASSET" LICENSE NOTICE INVENTORY.json MANIFEST.json > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: codex-0.175.0-linux-x86_64-original
+          path: ${{ runner.temp }}/codex-original/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+  reserve:
+    needs: acquire
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: codex-0.175.0-linux-x86_64-original
+          path: ${{ runner.temp }}/codex-original
+      - name: Create durable draft reserve and read back original bytes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/codex-original"
+          sha256sum -c SHA256SUMS
+          printf '%s  %s\n' "$EXPECTED_SHA" "$ASSET" | sha256sum -c -
+          test "$(stat -c '%s' "$ASSET")" = "$EXPECTED_BYTES"
+          # Do not replace any existing archive or publish a release automatically.
+          if gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName' | grep -Fx "$RESERVE_TAG"; then
+            echo 'Existing tag: reconcile before any mutation' >&2
+            exit 1
+          fi
+          gh release create "$RESERVE_TAG" "$ASSET" LICENSE NOTICE INVENTORY.json MANIFEST.json SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --latest=false --title "Codex CLI 0.175.0 Linux x86_64 original reserve" --notes "Unmodified upstream candidate binary; archival draft, no functional admission. Includes upstream license and notices."
+          mkdir -p "$RUNNER_TEMP/codex-readback" "$RUNNER_TEMP/codex-receipt"
+          gh release download "$RESERVE_TAG" --repo "$GITHUB_REPOSITORY" --pattern '*' --dir "$RUNNER_TEMP/codex-readback"
+          for name in "$ASSET" LICENSE NOTICE INVENTORY.json MANIFEST.json SHA256SUMS; do
+            cmp "$name" "$RUNNER_TEMP/codex-readback/$name"
+          done
+          cd "$RUNNER_TEMP/codex-readback"
+          sha256sum -c SHA256SUMS
+          printf '%s  %s\n' "$EXPECTED_SHA" "$ASSET" | sha256sum -c -
+          gh release view "$RESERVE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,assets,url > "$RUNNER_TEMP/codex-receipt/release.json"
+          printf '%s\n' 'RELEASE_DRAFT_READBACK_VERIFIED' > "$RUNNER_TEMP/codex-receipt/status.txt"
+          cp MANIFEST.json SHA256SUMS "$RUNNER_TEMP/codex-receipt/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: codex-0.175.0-reserve-readback-receipt
+          path: ${{ runner.temp }}/codex-receipt/
+          if-no-files-found: error
+          retention-days: 7
