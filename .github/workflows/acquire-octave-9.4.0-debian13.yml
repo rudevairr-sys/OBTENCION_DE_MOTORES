@@ -1,0 +1,152 @@
+name: Acquire GNU Octave 9.4.0 Debian 13 amd64 offline originals
+on:
+  push:
+    branches: ['acquire/octave-9.4.0-debian13-20261211']
+    paths: ['.github/workflows/acquire-octave-9.4.0-debian13.yml']
+permissions:
+  contents: read
+concurrency:
+  group: octave-9.4.0-debian13-amd64-acquisition
+  cancel-in-progress: false
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Acquire authenticated Debian originals and exact dependency closure
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/octave-offline"
+          mkdir -p "$out/debs/partial"
+          docker pull --platform linux/amd64 debian:trixie-slim
+          image="$(docker image inspect debian:trixie-slim --format '{{index .RepoDigests 0}}')"
+          printf '%s\n' "$image" > "$out/BASE_IMAGE.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$out/WORKFLOW_COMMIT.txt"
+          printf '%s\n' "$GITHUB_RUN_ID" > "$out/WORKFLOW_RUN.txt"
+          docker run --rm --platform linux/amd64 -i -v "$out:/out" "$image" bash -s <<'ACQUIRE'
+          set -euo pipefail
+          . /etc/os-release
+          test "$VERSION_CODENAME" = trixie
+          test "$(dpkg --print-architecture)" = amd64
+          cp /etc/os-release /out/DEBIAN_RELEASE.txt
+          cat /etc/apt/sources.list.d/*.sources > /out/APT_SOURCES.txt
+          apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
+          apt-cache policy octave > /out/OCTAVE_POLICY.txt
+          apt-cache show octave=9.4.0-1 > /out/OCTAVE_UPSTREAM_METADATA.txt
+          sha256sum /var/lib/apt/lists/*InRelease > /out/SIGNED_INDEX_SHA256.txt
+          touch /tmp/empty-status
+          opts=(-o Dir::State::status=/tmp/empty-status -o Dir::Cache::archives=/out/debs/ -o Acquire::Retries=2 -o Acquire::http::Timeout=30)
+          apt-get "${opts[@]}" --yes --no-install-recommends --print-uris --download-only install octave=9.4.0-1 > /out/ACQUISITION_PLAN.txt
+          apt-get "${opts[@]}" --yes --no-install-recommends --download-only install octave=9.4.0-1
+          cd /out
+          test -n "$(find debs -maxdepth 1 -name 'octave_9.4.0-1_amd64.deb' -print)"
+          printf 'package\tversion\tarchitecture\tbytes\tsha256\tfile\n' > PACKAGES.tsv
+          : > Packages
+          for f in debs/*.deb; do
+            p="$(dpkg-deb -f "$f" Package)"
+            v="$(dpkg-deb -f "$f" Version)"
+            a="$(dpkg-deb -f "$f" Architecture)"
+            test "$a" = amd64 || test "$a" = all
+            h="$(sha256sum "$f" | cut -d' ' -f1)"
+            apt-cache show "$p=$v" | awk '/^SHA256:/ {print $2}' | grep -Fx "$h" > /dev/null
+            s="$(stat -c '%s' "$f")"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$p" "$v" "$a" "$s" "$h" "$f" >> PACKAGES.tsv
+            { dpkg-deb -f "$f"; printf 'Filename: ./%s\nSize: %s\nSHA256: %s\n\n' "$f" "$s" "$h"; } >> Packages
+          done
+          rm -f debs/lock
+          rmdir debs/partial
+          test "$(du -sb debs | cut -f1)" -lt 350000000
+          gzip -n -k Packages
+          printf 'AUTHENTICATED_DEBIAN_PACKAGE_HASHES_VERIFIED\n' > ACQUISITION_STATUS.txt
+          ACQUIRE
+          docker run --rm --network none --platform linux/amd64 -i -v "$out:/out" "$image" bash -s <<'OFFLINE'
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          printf 'deb [trusted=yes] file:/out ./\n' > /tmp/octave-offline.list
+          mkdir -p /tmp/octave-lists/partial
+          opts=(-o Dir::Etc::sourcelist=/tmp/octave-offline.list -o Dir::Etc::sourceparts=- -o Dir::State::lists=/tmp/octave-lists -o Acquire::Languages=none)
+          apt-get "${opts[@]}" update
+          apt-get "${opts[@]}" --yes --no-install-recommends --no-remove install octave=9.4.0-1
+          test "$(dpkg-query -W -f='${Version}' octave)" = 9.4.0-1
+          octave-cli --no-init-file --no-site-file --quiet --eval 'A=[2,1;1,3]; b=[5;5]; x=A\b; assert(norm(A*x-b,inf)<1e-12); assert(norm(x-[2;1],inf)<1e-12); assert(norm(A*[0;0]-b,inf)>1e-12); printf("OCTAVE_VERSION:%s\nOCTAVE_SMOKE_PASS residual=%.17g\n",version,norm(A*x-b,inf));' 2>&1 | tee /out/OFFLINE_SMOKE.txt
+          grep -Fx 'OCTAVE_VERSION:9.4.0' /out/OFFLINE_SMOKE.txt
+          grep '^OCTAVE_SMOKE_PASS residual=' /out/OFFLINE_SMOKE.txt
+          dpkg-query -W > /out/OFFLINE_INSTALLED_PACKAGES.tsv
+          OFFLINE
+          sudo chown -R "$(id -u):$(id -g)" "$out"
+          (cd "$out"; find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - name: Split bounded offline candidate and record hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          tar -cf octave-9.4.0-debian13-amd64.tar -C octave-offline .
+          test "$(stat -c '%s' octave-9.4.0-debian13-amd64.tar)" -lt 360000000
+          mkdir octave-parts
+          split -b 60000000 -d -a 2 octave-9.4.0-debian13-amd64.tar octave-parts/octave.part
+          sha256sum octave-9.4.0-debian13-amd64.tar > octave-parts/ARCHIVE_SHA256
+          (cd octave-parts && sha256sum octave.part* > PARTS_SHA256)
+          cp octave-offline/BASE_IMAGE.txt octave-offline/PACKAGES.tsv octave-offline/OFFLINE_SMOKE.txt octave-offline/WORKFLOW_COMMIT.txt octave-offline/WORKFLOW_RUN.txt octave-parts/
+          for n in 00 01 02 03 04 05; do
+            if test -f "octave-parts/octave.part$n"; then
+              echo "OCTAVE_PART_$n=1" >> "$GITHUB_ENV"
+            fi
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: octave-9.4.0-debian13-amd64-manifest
+          path: |
+            ${{ runner.temp }}/octave-parts/*SHA256
+            ${{ runner.temp }}/octave-parts/*.txt
+            ${{ runner.temp }}/octave-parts/*.tsv
+          if-no-files-found: error
+          retention-days: 1
+      - if: env.OCTAVE_PART_00 == '1'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: octave-9.4.0-debian13-amd64-part00
+          path: ${{ runner.temp }}/octave-parts/octave.part00
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - if: env.OCTAVE_PART_01 == '1'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: octave-9.4.0-debian13-amd64-part01
+          path: ${{ runner.temp }}/octave-parts/octave.part01
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - if: env.OCTAVE_PART_02 == '1'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: octave-9.4.0-debian13-amd64-part02
+          path: ${{ runner.temp }}/octave-parts/octave.part02
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - if: env.OCTAVE_PART_03 == '1'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: octave-9.4.0-debian13-amd64-part03
+          path: ${{ runner.temp }}/octave-parts/octave.part03
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - if: env.OCTAVE_PART_04 == '1'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: octave-9.4.0-debian13-amd64-part04
+          path: ${{ runner.temp }}/octave-parts/octave.part04
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - if: env.OCTAVE_PART_05 == '1'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: octave-9.4.0-debian13-amd64-part05
+          path: ${{ runner.temp }}/octave-parts/octave.part05
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
