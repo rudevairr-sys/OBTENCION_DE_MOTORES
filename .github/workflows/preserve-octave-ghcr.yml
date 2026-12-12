@@ -39,7 +39,7 @@ jobs:
           test "$actual" = "$expected"
           test "$actual" = "39c8f334e6bf7d3654da635fae35c3864bc69ee1c403e69536c2cecaca28546c"
           test "$(wc -l < PACKAGES.tsv)" -eq 249
-          tar -tf octave-9.4.0-debian13-amd64.tar | grep -Fx 'debs/octave_9.4.0-1_amd64.deb'
+          tar -tf octave-9.4.0-debian13-amd64.tar | grep -Fx './debs/octave_9.4.0-1_amd64.deb'
           echo "archive_sha256=$actual" >> "$GITHUB_OUTPUT"
           echo "archive_bytes=$(stat -c '%s' octave-9.4.0-debian13-amd64.tar)" >> "$GITHUB_OUTPUT"
       - name: Build immutable OCI recovery package
