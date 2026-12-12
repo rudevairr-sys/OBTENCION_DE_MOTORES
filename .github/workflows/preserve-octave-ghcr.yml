@@ -1,0 +1,86 @@
+name: Preserve verified GNU Octave offline package in GHCR
+on:
+  push:
+    branches: ['acquire/octave-9.4.0-debian13-20261211']
+    paths: ['.github/workflows/preserve-octave-ghcr.yml']
+permissions:
+  contents: read
+  actions: read
+  packages: write
+concurrency:
+  group: matlab-octave-ghcr-preservation
+  cancel-in-progress: false
+jobs:
+  preserve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Download original verified artifacts from acquisition run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/octave-parts"
+          gh run download 48858706334 --repo "$GITHUB_REPOSITORY" --name octave-9.4.0-debian13-amd64-manifest --dir "$RUNNER_TEMP/octave-parts"
+          gh run download 48858706334 --repo "$GITHUB_REPOSITORY" --name octave-9.4.0-debian13-amd64-part00 --dir "$RUNNER_TEMP/octave-parts"
+          gh run download 48858706334 --repo "$GITHUB_REPOSITORY" --name octave-9.4.0-debian13-amd64-part01 --dir "$RUNNER_TEMP/octave-parts"
+          gh run download 48858706334 --repo "$GITHUB_REPOSITORY" --name octave-9.4.0-debian13-amd64-part02 --dir "$RUNNER_TEMP/octave-parts"
+      - name: Reassemble and verify the exact original archive
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/octave-parts"
+          sha256sum -c PARTS_SHA256
+          cat octave.part00 octave.part01 octave.part02 > octave-9.4.0-debian13-amd64.tar
+          expected="$(awk '{print $1}' ARCHIVE_SHA256)"
+          actual="$(sha256sum octave-9.4.0-debian13-amd64.tar | awk '{print $1}')"
+          test "$actual" = "$expected"
+          test "$actual" = "39c8f334e6bf7d3654da635fae35c3864bc69ee1c403e69536c2cecaca28546c"
+          test "$(wc -l < PACKAGES.tsv)" -eq 249
+          tar -tf octave-9.4.0-debian13-amd64.tar | grep -Fx 'debs/octave_9.4.0-1_amd64.deb'
+          echo "archive_sha256=$actual" >> "$GITHUB_OUTPUT"
+          echo "archive_bytes=$(stat -c '%s' octave-9.4.0-debian13-amd64.tar)" >> "$GITHUB_OUTPUT"
+      - name: Build immutable OCI recovery package
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$RUNNER_TEMP/octave-image"
+          mkdir -p "$image"
+          cp "$RUNNER_TEMP/octave-parts/octave-9.4.0-debian13-amd64.tar" "$image/"
+          cp "$RUNNER_TEMP/octave-parts/PACKAGES.tsv" "$image/"
+          cp "$RUNNER_TEMP/octave-parts/OFFLINE_SMOKE.txt" "$image/"
+          cp "$RUNNER_TEMP/octave-parts/ARCHIVE_SHA256" "$image/"
+          cat > "$image/Dockerfile" <<'DOCKER'
+          FROM scratch
+          LABEL org.opencontainers.image.title="GNU Octave 9.4.0 Debian 13 AMD64 offline recovery"
+          LABEL org.opencontainers.image.source="https://github.com/rudevairr-sys/MATLAB_COMPUTATIONAL_ENVIRONMENT"
+          LABEL org.opencontainers.image.description="Original verified Debian packages and exact offline archive for MatLab Workbench."
+          COPY octave-9.4.0-debian13-amd64.tar /opt/matlab/recovery/
+          COPY PACKAGES.tsv /opt/matlab/recovery/
+          COPY OFFLINE_SMOKE.txt /opt/matlab/recovery/
+          COPY ARCHIVE_SHA256 /opt/matlab/recovery/
+          DOCKER
+      - name: Publish private permanent package to GitHub Container Registry
+        id: publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/rudevairr-sys/matlab-computational-environment/octave-offline:9.4.0-debian13-amd64"
+          docker buildx build --platform linux/amd64 --provenance=false --tag "$image" --push "$RUNNER_TEMP/octave-image"
+          digest="$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | jq -r '.digest')"
+          test -n "$digest"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "## MatLab GNU Octave permanent recovery"
+            echo "- Original archive SHA-256: ${{ steps.verify.outputs.archive_sha256 }}"
+            echo "- Original archive bytes: ${{ steps.verify.outputs.archive_bytes }}"
+            echo "- OCI image: $image"
+            echo "- OCI manifest digest: $digest"
+            echo "- Source: existing verified acquisition run 48858706334"
+          } >> "$GITHUB_STEP_SUMMARY"
