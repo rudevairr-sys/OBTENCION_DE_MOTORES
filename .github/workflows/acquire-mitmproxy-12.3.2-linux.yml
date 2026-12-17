@@ -1,0 +1,199 @@
+name: Acquire mitmproxy 12.3.2 Linux x86_64 Python 3.13
+
+on:
+  push:
+    branches:
+      - acquire/mitmproxy-12.3.2-linux-20261217
+    paths:
+      - .github/workflows/acquire-mitmproxy-12.3.2-linux.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mitmproxy-12.3.2-linux-x86_64-py313
+  cancel-in-progress: false
+
+env:
+  VERSION: "12.3.2"
+  EXPECTED_WHEEL: "mitmproxy-12.3.2-py3-none-any.whl"
+  EXPECTED_WHEEL_SHA256: "96b1f0e549b3a27b16256c47a2c6ffb9f016912f15ebbe1170c373a0fa967291"
+  RESERVE_TAG: "mitmproxy-12.3.2-linux-x86_64-py313-reserve-r1"
+  BUNDLE: "mitmproxy-12.3.2-linux-x86_64-py313-wheelhouse.tar.gz"
+
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Set up Python 3.13.5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.13.5"
+
+      - name: Download pinned mitmproxy and binary dependencies from PyPI
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mitmproxy-bundle/wheelhouse"
+          python -m pip download --disable-pip-version-check --only-binary=:all: \
+            --index-url https://pypi.org/simple \
+            --dest "$RUNNER_TEMP/mitmproxy-bundle/wheelhouse" \
+            "mitmproxy==$VERSION"
+
+      - name: Verify PyPI hashes, install offline, and test both entry points
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/mitmproxy-bundle"
+          python - <<'PY'
+          import hashlib, json, pathlib, urllib.parse, urllib.request
+          from packaging.utils import parse_wheel_filename
+
+          root = pathlib.Path("wheelhouse")
+          wheels = sorted(root.glob("*.whl"))
+          if not wheels:
+              raise SystemExit("No wheel files acquired")
+          main = root / "mitmproxy-12.3.2-py3-none-any.whl"
+          if not main.is_file():
+              raise SystemExit("Pinned mitmproxy wheel missing")
+
+          inventory = []
+          for wheel in wheels:
+              name, version, build, tags = parse_wheel_filename(wheel.name)
+              project = urllib.parse.quote(str(name), safe="")
+              ver = urllib.parse.quote(str(version), safe="")
+              url = f"https://pypi.org/pypi/{project}/{ver}/json"
+              with urllib.request.urlopen(url, timeout=30) as response:
+                  metadata = json.load(response)
+              entries = [item for item in metadata["urls"] if item["filename"] == wheel.name]
+              if len(entries) != 1:
+                  raise SystemExit(f"PyPI metadata does not uniquely identify {wheel.name}")
+              actual = hashlib.sha256(wheel.read_bytes()).hexdigest()
+              expected = entries[0]["digests"]["sha256"]
+              if actual != expected:
+                  raise SystemExit(f"PyPI SHA-256 mismatch: {wheel.name}")
+              inventory.append({
+                  "filename": wheel.name,
+                  "distribution": str(name),
+                  "version": str(version),
+                  "bytes": wheel.stat().st_size,
+                  "sha256": actual,
+                  "source": url
+              })
+
+          expected_main = "96b1f0e549b3a27b16256c47a2c6ffb9f016912f15ebbe1170c373a0fa967291"
+          main_hash = hashlib.sha256(main.read_bytes()).hexdigest()
+          if main_hash != expected_main:
+              raise SystemExit("Pinned mitmproxy 12.3.2 wheel SHA-256 mismatch")
+
+          pathlib.Path("PYPI_WHEEL_INVENTORY.json").write_text(
+              json.dumps(inventory, indent=2, sort_keys=True) + "\n"
+          )
+          print(f"Verified {len(inventory)} wheels against PyPI JSON SHA-256 metadata.")
+          PY
+
+          python -m venv "$RUNNER_TEMP/mitmproxy-venv"
+          "$RUNNER_TEMP/mitmproxy-venv/bin/python" -m pip install \
+            --disable-pip-version-check --no-index \
+            --find-links "$RUNNER_TEMP/mitmproxy-bundle/wheelhouse" \
+            "mitmproxy==$VERSION"
+          "$RUNNER_TEMP/mitmproxy-venv/bin/python" -m pip freeze | grep -v '^pip==' | sort > requirements.lock
+          "$RUNNER_TEMP/mitmproxy-venv/bin/mitmproxy" --version
+          "$RUNNER_TEMP/mitmproxy-venv/bin/mitmdump" --version
+
+          curl --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' --max-time 30 \
+            https://raw.githubusercontent.com/mitmproxy/mitmproxy/v12.3.2/LICENSE \
+            --output LICENSE
+          printf '%s\n' "MITMProxy CLI smoke tests passed on Ubuntu 24.04 / Python 3.13.5."
+
+      - name: Create checksummed candidate bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          tar -czf "$BUNDLE" -C mitmproxy-bundle wheelhouse requirements.lock PYPI_WHEEL_INVENTORY.json
+          python - <<'PY'
+          import hashlib, json, os, pathlib, platform, sys
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "mitmproxy-bundle"
+          bundle = pathlib.Path(os.environ["RUNNER_TEMP"]) / os.environ["BUNDLE"]
+          manifest = {
+              "schema": "phoenix.asset-bundle/1",
+              "asset_id": "mitmproxy-12.3.2-linux-x86_64-py313",
+              "software": "mitmproxy",
+              "version": os.environ["VERSION"],
+              "platform": "linux-x86_64",
+              "python": sys.version,
+              "runner": "ubuntu-24.04",
+              "architecture": platform.machine(),
+              "upstream": "https://pypi.org/project/mitmproxy/12.3.2/",
+              "upstream_wheel": os.environ["EXPECTED_WHEEL"],
+              "upstream_wheel_sha256": os.environ["EXPECTED_WHEEL_SHA256"],
+              "bundle": {
+                  "filename": bundle.name,
+                  "bytes": bundle.stat().st_size,
+                  "sha256": hashlib.sha256(bundle.read_bytes()).hexdigest()
+              },
+              "wheels": json.loads((root / "PYPI_WHEEL_INVENTORY.json").read_text()),
+              "admission": "CANDIDATE_ONLY; local restoration and verification required"
+          }
+          (root / "MANIFEST.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+          PY
+          cp mitmproxy-bundle/MANIFEST.json .
+          cp mitmproxy-bundle/LICENSE .
+          sha256sum "$BUNDLE" MANIFEST.json LICENSE > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          mkdir -p "$RUNNER_TEMP/mitmproxy-candidate"
+          cp "$BUNDLE" MANIFEST.json LICENSE SHA256SUMS "$RUNNER_TEMP/mitmproxy-candidate/"
+
+      - name: Upload temporary acquisition artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mitmproxy-12.3.2-linux-x86_64-py313-candidate
+          path: ${{ runner.temp }}/mitmproxy-candidate/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  reserve:
+    needs: acquire
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: mitmproxy-12.3.2-linux-x86_64-py313-candidate
+          path: ${{ runner.temp }}/mitmproxy-candidate
+
+      - name: Create draft reserve and verify independent readback
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/mitmproxy-candidate"
+          sha256sum -c SHA256SUMS
+          if gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName' | grep -Fx "$RESERVE_TAG"; then
+            echo "Existing reserve tag found; reconcile before mutation." >&2
+            exit 1
+          fi
+          gh release create "$RESERVE_TAG" "$BUNDLE" LICENSE MANIFEST.json SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --latest=false \
+            --title "mitmproxy 12.3.2 Linux x86_64 Python 3.13 candidate reserve" \
+            --notes "Unmodified PyPI wheelhouse candidate. PyPI wheel hashes checked against official JSON metadata; offline CLI smoke tests passed on Ubuntu 24.04 / Python 3.13.5. Not yet admitted to a consuming host."
+          mkdir -p "$RUNNER_TEMP/mitmproxy-readback"
+          gh release download "$RESERVE_TAG" --repo "$GITHUB_REPOSITORY" --pattern '*' \
+            --dir "$RUNNER_TEMP/mitmproxy-readback"
+          for name in "$BUNDLE" LICENSE MANIFEST.json SHA256SUMS; do
+            cmp "$name" "$RUNNER_TEMP/mitmproxy-readback/$name"
+          done
+          cd "$RUNNER_TEMP/mitmproxy-readback"
+          sha256sum -c SHA256SUMS
+          gh release view "$RESERVE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,isDraft,assets,url > "$RUNNER_TEMP/mitmproxy-release-readback.json"
+          cat "$RUNNER_TEMP/mitmproxy-release-readback.json"
+          echo "RELEASE_DRAFT_READBACK_VERIFIED"
