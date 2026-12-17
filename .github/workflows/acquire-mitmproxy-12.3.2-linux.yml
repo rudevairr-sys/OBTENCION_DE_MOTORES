@@ -48,7 +48,7 @@ jobs:
           cd "$RUNNER_TEMP/mitmproxy-bundle"
           python - <<'PY'
           import hashlib, json, pathlib, urllib.parse, urllib.request
-          from packaging.utils import parse_wheel_filename
+          from pip._vendor.packaging.utils import parse_wheel_filename
 
           root = pathlib.Path("wheelhouse")
           wheels = sorted(root.glob("*.whl"))
